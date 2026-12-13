@@ -103,8 +103,10 @@ button{font-family:inherit;border:0;cursor:pointer;touch-action:manipulation}
 
   <div id="preview"></div>
   <button id="startBtn" class="big-btn">スタート</button>
+  <button id="soundTest" class="small-link">🔊 音のテスト</button>
+  <div id="soundState" class="note"></div>
   <button id="resetSettings" class="small-link">設定を初期値に戻す</button>
-  <p class="note">音が鳴るのでマナーモードをオフにしてください。<br>Safariの共有ボタン →「ホーム画面に追加」でアプリのように使えます。</p>
+  <p class="note">音が鳴らないときは「音のテスト」を押して、下に出る表示を教えてください。<br>Safariの共有ボタン →「ホーム画面に追加」でアプリのように使えます。</p>
 </main>
 
 <section id="timer" class="hidden" aria-live="polite">
@@ -197,17 +199,37 @@ $('resetSettings').addEventListener('click',function(){
 renderPreview();
 
 /* ---------- Audio ---------- */
-var actx=null;
+var actx=null,keepAlive=null;
+/* iOS: Web Audio だけだと「環境音」扱いで鳴らないことがある。
+   audioSession を playback にし、無音の <audio> を流して再生用のオーディオセッションに切り替える */
+function silentWavUrl(){
+  var n=8000,buf=new ArrayBuffer(44+n),v=new DataView(buf),w=function(o,s){for(var i=0;i<s.length;i++)v.setUint8(o+i,s.charCodeAt(i))};
+  w(0,'RIFF');v.setUint32(4,36+n,true);w(8,'WAVE');w(12,'fmt ');v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);
+  v.setUint32(24,8000,true);v.setUint32(28,8000,true);v.setUint16(32,1,true);v.setUint16(34,8,true);w(36,'data');v.setUint32(40,n,true);
+  for(var i=0;i<n;i++)v.setUint8(44+i,128);
+  return URL.createObjectURL(new Blob([buf],{type:'audio/wav'}));
+}
+function startKeepAlive(){
+  try{
+    if(!keepAlive){keepAlive=document.createElement('audio');keepAlive.src=silentWavUrl();keepAlive.loop=true;
+      keepAlive.setAttribute('playsinline','');keepAlive.setAttribute('x-webkit-airplay','deny');keepAlive.preload='auto';}
+    var p=keepAlive.play();if(p&&p.catch)p.catch(function(){});
+  }catch(e){}
+}
+function stopKeepAlive(){try{if(keepAlive)keepAlive.pause()}catch(e){}}
+function resumeCtx(){if(actx&&actx.state!=='running'&&actx.state!=='closed'){try{var p=actx.resume();if(p&&p.catch)p.catch(function(){})}catch(e){}}}
 function unlockAudio(){
+  try{if(navigator.audioSession)navigator.audioSession.type='playback';}catch(e){}
+  startKeepAlive();
   try{
     if(!actx){var AC=window.AudioContext||window.webkitAudioContext;if(!AC)return;actx=new AC();}
-    if(actx.state==='suspended')actx.resume();
+    resumeCtx();
     var b=actx.createBuffer(1,1,22050),s=actx.createBufferSource();s.buffer=b;s.connect(actx.destination);s.start(0);
   }catch(e){}
 }
 function tone(freq,dur,vol,when,type){
   if(!actx)return;try{
-    if(actx.state==='suspended')actx.resume();
+    resumeCtx();
     var t=actx.currentTime+(when||0),o=actx.createOscillator(),g=actx.createGain();
     o.type=type||'sine';o.frequency.value=freq;
     g.gain.setValueAtTime(0.0001,t);g.gain.exponentialRampToValueAtTime(vol||0.5,t+0.01);
@@ -248,6 +270,7 @@ function enterPhase(i,startAt,playSound){
 function finish(playSound){
   running=false;idx=phases.length;stopLoop();releaseWake();
   if(playSound)SND.done();
+  setTimeout(function(){if(!running)stopKeepAlive()},2500);
   render();
 }
 function tick(){
@@ -282,7 +305,7 @@ function startWorkout(){
 function togglePause(){
   unlockAudio();
   if(idx>=phases.length){startWorkout();return;} // もう一度
-  if(running){pausedLeft=Math.max(0,(phaseEnd-now())/1000);running=false;stopLoop();releaseWake();}
+  if(running){pausedLeft=Math.max(0,(phaseEnd-now())/1000);running=false;stopLoop();releaseWake();stopKeepAlive();}
   else{phaseEnd=now()+pausedLeft*1000;running=true;acquireWake();startLoop();}
   render();
 }
@@ -295,7 +318,7 @@ function skip(){
   render();
 }
 function resetAll(){
-  running=false;active=false;stopLoop();releaseWake();
+  running=false;active=false;stopLoop();releaseWake();stopKeepAlive();
   $('timer').classList.add('hidden');$('settings').classList.remove('hidden');
 }
 
@@ -323,6 +346,10 @@ function render(){
   $('skipBtn').disabled=done;$('skipBtn').style.opacity=done?.4:1;
 }
 
+$('soundTest').addEventListener('click',function(){
+  unlockAudio();SND.work();
+  setTimeout(function(){$('soundState').textContent='音声: '+(actx?actx.state:'未対応')+(navigator.audioSession?' / '+navigator.audioSession.type:'');if(!running)stopKeepAlive()},1200);
+});
 $('startBtn').addEventListener('click',function(){document.activeElement&&document.activeElement.blur();startWorkout()});
 $('pauseBtn').addEventListener('click',togglePause);
 $('skipBtn').addEventListener('click',skip);
@@ -331,7 +358,7 @@ $('resetBtn').addEventListener('click',function(){
 });
 document.addEventListener('visibilitychange',function(){
   if(document.visibilityState==='visible'){
-    if(running){acquireWake();if(actx&&actx.state!=='running')actx.resume();tick();}
+    if(running){acquireWake();resumeCtx();tick();}
   }
 });
 window.addEventListener('pageshow',function(){if(running)tick()});
