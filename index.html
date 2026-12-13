@@ -42,6 +42,9 @@ button{font-family:inherit;border:0;cursor:pointer;touch-action:manipulation}
 .stepper input{width:58px;height:44px;border-radius:10px;border:1px solid var(--line);background:#14161c;color:var(--text);
   font-size:20px;font-weight:700;text-align:center;font-variant-numeric:tabular-nums;-moz-appearance:textfield}
 .stepper input::-webkit-outer-spin-button,.stepper input::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
+.seg{display:flex;gap:4px;flex-shrink:0}
+.seg button{min-width:44px;height:40px;border-radius:10px;background:#2a2e39;color:var(--sub);font-size:15px;font-weight:700}
+.seg button.on{background:var(--accent);color:#fff}
 .unit{font-size:13px;color:var(--sub);width:18px}
 #preview{background:var(--card);border-radius:16px;padding:12px 16px;margin-bottom:12px;font-size:14px;line-height:1.6}
 #preview .total{font-size:18px;font-weight:700;margin-top:4px}
@@ -88,8 +91,7 @@ button{font-family:inherit;border:0;cursor:pointer;touch-action:manipulation}
   <div class="group">
     <div class="group-title">基本</div>
     <div class="row"><label for="prep">準備時間</label><div class="stepper" data-k="prep"></div></div>
-    <div class="row"><label for="work">運動時間<small>セット1の運動時間</small></label><div class="stepper" data-k="work"></div></div>
-    <div class="row"><label for="rest">休憩時間<small>ラウンド間の休憩</small></label><div class="stepper" data-k="rest"></div></div>
+    <div class="row"><label for="work">運動・休憩時間<small>休憩も同じ秒数（セット1）</small></label><div class="stepper" data-k="work"></div></div>
     <div class="row"><label for="rounds">ラウンド数<small>1セットあたり</small></label><div class="stepper" data-k="rounds"></div></div>
   </div>
 
@@ -99,6 +101,11 @@ button{font-family:inherit;border:0;cursor:pointer;touch-action:manipulation}
     <div class="row"><label for="setRest">セット間休憩</label><div class="stepper" data-k="setRest"></div></div>
     <div class="row"><label for="dec">運動時間の減少<small>セットごとに減らす秒数</small></label><div class="stepper" data-k="dec"></div></div>
     <div class="row"><label for="minWork">最低運動時間<small>これより短くしない</small></label><div class="stepper" data-k="minWork"></div></div>
+  </div>
+
+  <div class="group">
+    <div class="group-title">音楽</div>
+    <div class="row"><label>BGMの音量<small>区間ごとに曲が変わります</small></label><div class="seg" id="musicSeg"></div></div>
   </div>
 
   <div id="preview"></div>
@@ -134,8 +141,8 @@ button{font-family:inherit;border:0;cursor:pointer;touch-action:manipulation}
 (function(){
 'use strict';
 var KEY='tabata-settings-v1';
-var DEFAULTS={prep:10,work:20,rest:10,rounds:8,sets:3,setRest:60,dec:0,minWork:5};
-var LIMITS={prep:[0,600,'秒'],work:[1,3600,'秒'],rest:[0,3600,'秒'],rounds:[1,99,'回'],sets:[1,50,'回'],
+var DEFAULTS={prep:10,work:20,rounds:8,sets:3,setRest:60,dec:0,minWork:5};
+var LIMITS={prep:[0,600,'秒'],work:[1,3600,'秒'],rounds:[1,99,'回'],sets:[1,50,'回'],
   setRest:[0,3600,'秒'],dec:[0,600,'秒'],minWork:[1,3600,'秒']};
 var LABELS={prep:'準備',work:'運動',rest:'休憩',setrest:'セット間休憩',done:'終了'};
 var $=function(id){return document.getElementById(id)};
@@ -158,7 +165,7 @@ function buildPhases(c){
     var w=workFor(c,s);
     for(var r=0;r<c.rounds;r++){
       p.push({type:'work',dur:w,set:s+1,round:r+1});
-      if(r<c.rounds-1&&c.rest>0)p.push({type:'rest',dur:c.rest,set:s+1,round:r+1});
+      if(r<c.rounds-1)p.push({type:'rest',dur:w,set:s+1,round:r+1}); // 休憩は運動と同じ秒数
     }
     if(s<c.sets-1&&c.setRest>0)p.push({type:'setrest',dur:c.setRest,set:s+1,round:c.rounds});
   }
@@ -189,7 +196,7 @@ function holdRepeat(btn,fn){
 function renderPreview(){
   var parts=[];for(var s=0;s<cfg.sets;s++)parts.push('セット'+(s+1)+': '+workFor(cfg,s)+'秒');
   var ph=buildPhases(cfg),tot=ph.reduce(function(a,p){return a+p.dur},0);
-  $('preview').innerHTML='<div>運動時間</div><div class="sets">'+parts.join(' / ')+'</div>'+
+  $('preview').innerHTML='<div>運動・休憩時間</div><div class="sets">'+parts.join(' / ')+'</div>'+
     '<div class="total">合計時間 '+fmtJa(tot)+'（'+fmt(tot)+'）</div>';
 }
 $('resetSettings').addEventListener('click',function(){
@@ -246,6 +253,92 @@ var SND={
   done:function(){tone(784,0.25,0.6,0,'square');tone(988,0.25,0.6,0.25,'square');tone(1175,1.4,0.6,0.5,'square');vib([400,150,400,150,800])}
 };
 
+/* ---------- Music (区間ごとのBGM、16分音符単位で先読みスケジュール) ---------- */
+var MUSIC_KEY='tabata-music-v1',MUSIC_VOL=[0,0.12,0.25,0.4],MUSIC_NAMES=['オフ','小','中','大'];
+var musicLevel=(function(){var v=2;try{var s=localStorage.getItem(MUSIC_KEY);if(s!==null)v=Number(s)}catch(e){}return (v>=0&&v<=3)?v:2})();
+function mtof(m){return 440*Math.pow(2,(m-69)/12)}
+function mnote(out,m,t,dur,type,vol){
+  var o=actx.createOscillator(),g=actx.createGain();o.type=type;o.frequency.value=mtof(m);
+  g.gain.setValueAtTime(0.0001,t);g.gain.exponentialRampToValueAtTime(vol,t+0.008);
+  g.gain.setValueAtTime(vol,t+Math.max(0.01,dur*0.6));g.gain.exponentialRampToValueAtTime(0.0001,t+dur);
+  o.connect(g);g.connect(out);o.start(t);o.stop(t+dur+0.02);
+}
+var noiseBuf=null;
+function noise(out,t,dur,vol,ftype,freq){
+  if(!noiseBuf){noiseBuf=actx.createBuffer(1,actx.sampleRate,actx.sampleRate);var d=noiseBuf.getChannelData(0);for(var i=0;i<d.length;i++)d[i]=Math.random()*2-1;}
+  var s=actx.createBufferSource(),f=actx.createBiquadFilter(),g=actx.createGain();s.buffer=noiseBuf;f.type=ftype;f.frequency.value=freq;
+  g.gain.setValueAtTime(vol,t);g.gain.exponentialRampToValueAtTime(0.0001,t+dur);
+  s.connect(f);f.connect(g);g.connect(out);s.start(t);s.stop(t+dur+0.02);
+}
+function kick(out,t,vol){
+  var o=actx.createOscillator(),g=actx.createGain();o.type='sine';
+  o.frequency.setValueAtTime(170,t);o.frequency.exponentialRampToValueAtTime(45,t+0.12);
+  g.gain.setValueAtTime(vol,t);g.gain.exponentialRampToValueAtTime(0.0001,t+0.16);
+  o.connect(g);g.connect(out);o.start(t);o.stop(t+0.18);
+}
+function hat(out,t,vol){noise(out,t,0.04,vol,'highpass',7000)}
+function snare(out,t,vol){noise(out,t,0.13,vol,'bandpass',1800)}
+var N=null;
+var TRACKS={
+  /* 準備: E の連打で「もうすぐ始まるで」感を出す */
+  prep:{bpm:128,len:32,fn:function(s,t,o,sd){
+    var bar=s>>4,arp=[[64,68,71,76],[68,71,76,80]][bar];
+    if(s%2===0)mnote(o,52,t,sd*1.5,'square',0.22);
+    if(s%4===0){kick(o,t,0.8);mnote(o,arp[(s%16)/4],t,sd*1.2,'square',0.28);}
+    if(s%2===1)hat(o,t,0.18);
+  }},
+  /* 運動: Am-F-C-G、150BPM の四つ打ち */
+  work:{bpm:150,len:64,lead:[
+    [69,N,72,N,76,N,81,N,79,N,76,N,72,N,74,N],
+    [72,N,69,N,65,N,69,N,72,N,77,N,76,N,72,N],
+    [67,N,72,N,76,N,79,N,77,N,76,N,72,N,76,N],
+    [74,N,71,N,67,N,71,N,74,N,79,N,83,N,81,N]],bass:[45,41,48,43],
+    fn:function(s,t,o,sd){
+      var bar=s>>4,st=s%16,m=this.lead[bar][st];
+      if(m)mnote(o,m,t,sd*1.8,'square',0.3);
+      if(st%2===0)mnote(o,this.bass[bar]+(st%4===2?12:0),t,sd*1.6,'square',0.26);
+      if(st%4===0)kick(o,t,0.9);
+      if(st%8===4)snare(o,t,0.35);
+      if(st%2===1)hat(o,t,0.15);
+  }},
+  /* 休憩: Fmaj7-Em7-Dm7-Cmaj7 のゆるいアルペジオ */
+  rest:{bpm:90,len:64,arp:[[65,69,72,76,77,76,72,69],[64,67,71,74,76,74,71,67],[62,65,69,72,74,72,69,65],[60,64,67,71,72,71,67,64]],
+    bass:[53,52,50,48],fn:function(s,t,o,sd){
+      var bar=s>>4,st=s%16;
+      mnote(o,this.arp[bar][st%8],t,sd*1.5,'triangle',0.45);
+      if(st===0||st===8)mnote(o,this.bass[bar],t,sd*7.5,'triangle',0.5);
+      if(st%4===2)hat(o,t,0.06);
+  }},
+  /* セット間休憩: Am7-Dm7-G7-Cmaj7、8分のアルペジオに長い上モノ */
+  setrest:{bpm:76,len:64,ch:[[57,60,64,67],[62,65,69,72],[55,59,62,65],[60,64,67,71]],bass:[45,50,43,48],ord:[0,1,2,3,2,1,2,3],
+    fn:function(s,t,o,sd){
+      var bar=s>>4,st=s%16,c=this.ch[bar];
+      if(st%2===0)mnote(o,c[this.ord[st/2]]+12,t,sd*2.5,'triangle',0.4);
+      if(st===0){mnote(o,this.bass[bar],t,sd*15,'triangle',0.5);mnote(o,c[3]+24,t,sd*15,'sine',0.1);}
+  }}
+};
+var music={bus:null,track:null,name:null,step:0,next:0,timer:null,
+  play:function(name,delay){
+    this.stop();
+    if(!actx||!musicLevel||!TRACKS[name])return;
+    var g=actx.createGain();g.gain.value=MUSIC_VOL[musicLevel];g.connect(actx.destination);
+    this.bus=g;this.track=TRACKS[name];this.name=name;this.step=0;this.next=actx.currentTime+(delay==null?0.5:delay);
+    var self=this;this.timer=setInterval(function(){self.pump()},25);this.pump();
+  },
+  pump:function(){
+    if(!this.bus||!actx)return;
+    var tr=this.track,sd=60/tr.bpm/4,now=actx.currentTime;
+    if(this.next<now){var k=Math.ceil((now-this.next)/sd);this.step+=k;this.next+=k*sd;} // 裏で止まってた分は飛ばす
+    while(this.next<now+0.15){try{tr.fn(this.step%tr.len,this.next,this.bus,sd)}catch(e){}this.step++;this.next+=sd;}
+  },
+  stop:function(){
+    clearInterval(this.timer);this.timer=null;this.name=null;
+    if(this.bus){var g=this.bus;try{var t=actx.currentTime;g.gain.cancelScheduledValues(t);g.gain.setValueAtTime(g.gain.value,t);g.gain.linearRampToValueAtTime(0,t+0.08);}catch(e){}
+      setTimeout(function(){try{g.disconnect()}catch(e){}},400);}
+    this.bus=null;
+  }
+};
+
 /* ---------- Wake Lock ---------- */
 var wakeLock=null;
 function acquireWake(){
@@ -266,9 +359,10 @@ function enterPhase(i,startAt,playSound){
   if(idx>=phases.length){finish(playSound);return;}
   var p=phases[idx];phaseEnd=startAt+p.dur*1000;
   if(playSound)(SND[p.type]||SND.tick)();
+  if(running)music.play(p.type);
 }
 function finish(playSound){
-  running=false;idx=phases.length;stopLoop();releaseWake();
+  running=false;idx=phases.length;stopLoop();releaseWake();music.stop();
   if(playSound)SND.done();
   setTimeout(function(){if(!running)stopKeepAlive()},2500);
   render();
@@ -284,6 +378,7 @@ function tick(){
   if(advanced){
     if(idx>=phases.length){finish(true);return;}
     (SND[phases[idx].type]||SND.tick)();
+    music.play(phases[idx].type);
   }
   var left=(phaseEnd-t)/1000,sec=Math.ceil(left);
   if(sec<=3&&sec>=1&&lastBeep!==sec&&phases[idx].dur>sec){lastBeep=sec;SND.tick();}
@@ -305,8 +400,8 @@ function startWorkout(){
 function togglePause(){
   unlockAudio();
   if(idx>=phases.length){startWorkout();return;} // もう一度
-  if(running){pausedLeft=Math.max(0,(phaseEnd-now())/1000);running=false;stopLoop();releaseWake();stopKeepAlive();}
-  else{phaseEnd=now()+pausedLeft*1000;running=true;acquireWake();startLoop();}
+  if(running){pausedLeft=Math.max(0,(phaseEnd-now())/1000);running=false;stopLoop();releaseWake();stopKeepAlive();music.stop();}
+  else{phaseEnd=now()+pausedLeft*1000;running=true;acquireWake();startLoop();music.play(phases[idx].type,0.05);}
   render();
 }
 function skip(){
@@ -318,7 +413,7 @@ function skip(){
   render();
 }
 function resetAll(){
-  running=false;active=false;stopLoop();releaseWake();stopKeepAlive();
+  running=false;active=false;stopLoop();releaseWake();stopKeepAlive();music.stop();
   $('timer').classList.add('hidden');$('settings').classList.remove('hidden');
 }
 
@@ -346,6 +441,19 @@ function render(){
   $('skipBtn').disabled=done;$('skipBtn').style.opacity=done?.4:1;
 }
 
+(function(){
+  var seg=$('musicSeg'),pv=null;
+  MUSIC_NAMES.forEach(function(nm,i){var b=document.createElement('button');b.type='button';b.textContent=nm;b.dataset.v=i;seg.appendChild(b);});
+  function paint(){[].forEach.call(seg.children,function(b){b.classList.toggle('on',Number(b.dataset.v)===musicLevel)})}
+  paint();
+  seg.addEventListener('click',function(e){
+    var b=e.target.closest('button');if(!b)return;
+    musicLevel=Number(b.dataset.v);try{localStorage.setItem(MUSIC_KEY,String(musicLevel))}catch(er){}paint();
+    clearTimeout(pv);unlockAudio();
+    if(musicLevel){music.play('work',0.05);pv=setTimeout(function(){if(!running){music.stop();stopKeepAlive();}},3000);}
+    else{music.stop();if(!running)stopKeepAlive();}
+  });
+})();
 $('soundTest').addEventListener('click',function(){
   unlockAudio();SND.work();
   setTimeout(function(){$('soundState').textContent='音声: '+(actx?actx.state:'未対応')+(navigator.audioSession?' / '+navigator.audioSession.type:'');if(!running)stopKeepAlive()},1200);
@@ -358,13 +466,13 @@ $('resetBtn').addEventListener('click',function(){
 });
 document.addEventListener('visibilitychange',function(){
   if(document.visibilityState==='visible'){
-    if(running){acquireWake();resumeCtx();tick();}
+    if(running){acquireWake();resumeCtx();tick();if(!music.timer&&idx<phases.length)music.play(phases[idx].type,0.05);}
   }
 });
 window.addEventListener('pageshow',function(){if(running)tick()});
 
 /* test hook */
-window.__tabata={buildPhases:buildPhases,getCfg:function(){return Object.assign({},cfg)}};
+window.__tabata={music:music,buildPhases:buildPhases,getCfg:function(){return Object.assign({},cfg)}};
 
 if('serviceWorker' in navigator&&/^https?:$/.test(location.protocol)){
   window.addEventListener('load',function(){navigator.serviceWorker.register('sw.js').catch(function(){})});
